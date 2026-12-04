@@ -1,0 +1,6 @@
+{
+  "name": "TripSketch",
+  "description": "A calm, editorial travel itinerary generator that sketches realistic day-by-day city plans with local-currency cost estimates and practical local tips.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
