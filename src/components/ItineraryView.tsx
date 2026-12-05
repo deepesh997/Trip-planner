@@ -1,36 +1,52 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   Check,
   Copy,
+  FileDown,
+  Loader2,
   MapPin,
-  Printer,
   RotateCcw,
 } from "lucide-react";
 import type { TripFormInput, TripItinerary } from "../types/itinerary";
 import { formatItineraryAsText, formatSavedDate } from "../utils/formatters";
 import { DayCard } from "./DayCard";
+import type { LightboxPhoto } from "./PlacePhotoLightbox";
 
 interface ItineraryViewProps {
   status: "idle" | "loading" | "success" | "error";
   itinerary: TripItinerary | null;
+  imagesLoading: boolean;
   errorMessage: string | null;
   pendingRequest: TripFormInput;
   savedTrips: TripItinerary[];
   onRetry: () => void;
   onSelectSavedTrip: (trip: TripItinerary) => void;
+  onSelectPhoto: (photo: LightboxPhoto) => void;
 }
 
 export function ItineraryView({
   status,
   itinerary,
+  imagesLoading,
   errorMessage,
   pendingRequest,
   savedTrips,
   onRetry,
   onSelectSavedTrip,
+  onSelectPhoto,
 }: ItineraryViewProps) {
   const [copied, setCopied] = useState(false);
+  const [coverFailed, setCoverFailed] = useState(false);
+  const [coverLoaded, setCoverLoaded] = useState(false);
+  const [pdfDownloading, setPdfDownloading] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCoverFailed(false);
+    setCoverLoaded(false);
+    setPdfError(null);
+  }, [itinerary?.id, itinerary?.destinationImageUrl]);
 
   const handleCopy = async () => {
     if (!itinerary) return;
@@ -53,8 +69,50 @@ export function ItineraryView({
     }
   };
 
-  const handlePrint = () => {
-    window.print();
+  const handleDownloadPdf = async () => {
+    if (!itinerary || pdfDownloading) return;
+    setPdfDownloading(true);
+    setPdfError(null);
+
+    try {
+      const response = await fetch("/api/export-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ itinerary }),
+      });
+
+      if (!response.ok) {
+        const errPayload = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(
+          errPayload?.error || "Could not create the PDF brochure right now."
+        );
+      }
+
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const slug = itinerary.destination
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `TripSketch-${slug || "itinerary"}-brochure.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      setPdfError(
+        err instanceof Error
+          ? err.message
+          : "Could not create the PDF brochure right now."
+      );
+    } finally {
+      setPdfDownloading(false);
+    }
   };
 
   if (status === "loading") {
@@ -109,83 +167,146 @@ export function ItineraryView({
   }
 
   const { request } = itinerary;
+  const hasCoverPhoto = Boolean(itinerary.destinationImageUrl && !coverFailed);
+  const showCoverSkeleton = imagesLoading && itinerary.destinationImageUrl === undefined;
 
   return (
     <div className="space-y-6">
       {/* Editorial destination header & trip summary */}
-      <section className="print-card bg-white rounded-2xl border border-slate-200 p-6 sm:p-8">
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-wrap items-center gap-2 text-sm text-slate-500">
-            <span>
-              {request.days} {request.days === 1 ? "day" : "days"}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{request.budget} budget</span>
-            <span aria-hidden="true">·</span>
-            <span>{request.pace} pace</span>
-            <span aria-hidden="true">·</span>
-            <span>{request.travellerType}</span>
-            {request.interests.length > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{request.interests.join(", ")}</span>
-              </>
+      <section className="print-card bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        {(hasCoverPhoto || showCoverSkeleton) && (
+          <div className="p-3 sm:p-4 pb-0">
+            {showCoverSkeleton ? (
+              <div
+                aria-hidden="true"
+                className="w-full aspect-[21/9] max-h-64 rounded-xl bg-slate-100 animate-pulse"
+              />
+            ) : hasCoverPhoto && itinerary.destinationImageUrl ? (
+              <figure>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSelectPhoto({
+                      url: itinerary.destinationImageUrl!,
+                      title: itinerary.destination,
+                      subtitle: `${request.days}-day itinerary cover`,
+                      attribution: itinerary.destinationImageAttribution,
+                    })
+                  }
+                  aria-label={`View larger photo of ${itinerary.destination}`}
+                  className="group block w-full aspect-[21/9] max-h-64 rounded-xl overflow-hidden bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+                >
+                  <img
+                    src={itinerary.destinationImageUrl}
+                    alt={itinerary.destination}
+                    referrerPolicy="no-referrer"
+                    onLoad={() => setCoverLoaded(true)}
+                    onError={() => setCoverFailed(true)}
+                    className={`w-full h-full object-cover transition-[opacity,transform] duration-300 group-hover:scale-[1.02] ${
+                      coverLoaded ? "opacity-100" : "opacity-0"
+                    }`}
+                  />
+                </button>
+                {itinerary.destinationImageAttribution && (
+                  <figcaption className="mt-1.5 px-1 text-right text-[11px] text-slate-400">
+                    Photo: {itinerary.destinationImageAttribution}
+                  </figcaption>
+                )}
+              </figure>
+            ) : null}
+          </div>
+        )}
+
+        <div className="p-6 sm:p-8">
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-wrap items-center gap-2 text-sm text-slate-500">
+              <span>
+                {request.days} {request.days === 1 ? "day" : "days"}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{request.budget} budget</span>
+              <span aria-hidden="true">·</span>
+              <span>{request.pace} pace</span>
+              <span aria-hidden="true">·</span>
+              <span>{request.travellerType}</span>
+              {request.interests.length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{request.interests.join(", ")}</span>
+                </>
+              )}
+            </div>
+
+            <h1 className="font-display text-3xl sm:text-4xl font-semibold text-slate-900 tracking-tight leading-tight">
+              {itinerary.destination}
+            </h1>
+
+            {itinerary.summary && (
+              <p className="text-[15px] sm:text-base leading-relaxed text-slate-600 max-w-prose">
+                {itinerary.summary}
+              </p>
             )}
           </div>
 
-          <h1 className="font-display text-3xl sm:text-4xl font-semibold text-slate-900 tracking-tight leading-tight">
-            {itinerary.destination}
-          </h1>
+          {/* Trip Total + Print/Copy bar */}
+          <div className="mt-6 pt-5 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end justify-between gap-5">
+            <div>
+              <div className="text-xs font-medium text-slate-500">
+                Estimated trip total ({itinerary.currencyCode})
+              </div>
+              <div className="mt-1 font-mono-tabular text-2xl sm:text-[28px] font-semibold text-blue-900 leading-none">
+                {itinerary.tripTotalDisplay}
+              </div>
+              <p className="mt-2 text-xs text-slate-500 max-w-md">
+                {itinerary.costDisclaimer}
+              </p>
+            </div>
 
-          {itinerary.summary && (
-            <p className="text-[15px] sm:text-base leading-relaxed text-slate-600 max-w-prose">
-              {itinerary.summary}
+            <div className="no-print flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 hover:border-slate-300 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-4 h-4 text-blue-700" aria-hidden="true" />
+                    <span className="text-blue-800">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                    <span>Copy summary</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={pdfDownloading}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-blue-400 disabled:cursor-not-allowed rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
+              >
+                {pdfDownloading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    <span>Creating PDF...</span>
+                  </>
+                ) : (
+                  <>
+                    <FileDown className="w-4 h-4" aria-hidden="true" />
+                    <span>Download PDF</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+          {pdfError && (
+            <p role="alert" className="no-print mt-3 flex items-center gap-1.5 text-sm text-red-700">
+              <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{pdfError}</span>
             </p>
           )}
-        </div>
-
-        {/* Trip Total + Print/Copy bar */}
-        <div className="mt-6 pt-5 border-t border-slate-200 flex flex-col sm:flex-row sm:items-end justify-between gap-5">
-          <div>
-            <div className="text-xs font-medium text-slate-500">
-              Estimated trip total ({itinerary.currencyCode})
-            </div>
-            <div className="mt-1 font-mono-tabular text-2xl sm:text-[28px] font-semibold text-blue-900 leading-none">
-              {itinerary.tripTotalDisplay}
-            </div>
-            <p className="mt-2 text-xs text-slate-500 max-w-md">
-              {itinerary.costDisclaimer}
-            </p>
-          </div>
-
-          <div className="no-print flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 hover:border-slate-300 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
-            >
-              {copied ? (
-                <>
-                  <Check className="w-4 h-4 text-blue-700" aria-hidden="true" />
-                  <span className="text-blue-800">Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-4 h-4 text-slate-500" aria-hidden="true" />
-                  <span>Copy summary</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 hover:border-slate-300 rounded-xl transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-1"
-            >
-              <Printer className="w-4 h-4 text-slate-500" aria-hidden="true" />
-              <span>Print</span>
-            </button>
-          </div>
         </div>
       </section>
 
@@ -210,12 +331,19 @@ export function ItineraryView({
       {/* One card per day */}
       <div className="space-y-6">
         {itinerary.days.map((day, idx) => (
-          <DayCard key={day.dayNumber} day={day} index={idx} />
+          <DayCard
+            key={day.dayNumber}
+            day={day}
+            index={idx}
+            destination={itinerary.destination}
+            imagesLoading={imagesLoading}
+            onSelectPhoto={onSelectPhoto}
+          />
         ))}
       </div>
 
       {/* Bottom trip cost summary */}
-      <section className="print-card bg-white rounded-2xl border border-slate-200 p-6 sm:p-7">
+      <section className="print-card print-avoid-break bg-white rounded-2xl border border-slate-200 p-6 sm:p-7">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h3 className="font-display text-xl font-semibold text-slate-900">

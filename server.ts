@@ -17,6 +17,13 @@ import {
   type TripFormInput,
   type TripItinerary,
 } from "./src/types/itinerary.ts";
+import {
+  resolveBatchWithConcurrency,
+  resolveDestinationImage,
+  resolvePlaceImage,
+  type ResolvedPlaceImage,
+} from "./server/placeImages.ts";
+import { generateBrochurePdfBuffer } from "./server/brochurePdf.ts";
 
 const SYSTEM_INSTRUCTION =
   "You are an expert local travel planner. Create realistic itineraries: group nearby places on the same day, avoid long travel between activities, include meal suggestions, and respect the budget, pace and interests. Never invent places that do not exist. Use the local currency for costs and say they are estimates.";
@@ -49,6 +56,11 @@ const ACTIVITY_SCHEMA: Schema = {
       type: Type.STRING,
       description: "One practical local travel tip (transit, booking advice, timing, or ordering tip).",
     },
+    imageSearchQuery: {
+      type: Type.STRING,
+      description:
+        "Concise Wikipedia/Wikimedia-friendly search query for a real photograph of this place or its immediate landmark/neighborhood (e.g., 'Fushimi Inari-taisha Kyoto' or 'Alfama Lisbon').",
+    },
   },
   required: [
     "time",
@@ -57,6 +69,7 @@ const ACTIVITY_SCHEMA: Schema = {
     "estimatedCostAmount",
     "estimatedCostDisplay",
     "travelTip",
+    "imageSearchQuery",
   ],
 };
 
@@ -251,6 +264,8 @@ function normalizeActivity(
     estimatedCostAmount: amount,
     estimatedCostDisplay: displayStr,
     travelTip: typeof item.travelTip === "string" ? item.travelTip.trim() : "",
+    imageSearchQuery:
+      typeof item.imageSearchQuery === "string" ? item.imageSearchQuery.trim() : undefined,
   };
 }
 
@@ -460,6 +475,99 @@ async function createServer() {
       console.error("[TripSketch] Failed to generate itinerary:", err);
       const friendly = getFriendlyError(err);
       return res.status(friendly.status).json({ error: friendly.message });
+    }
+  });
+
+  app.post("/api/place-images", async (req, res) => {
+    const body = req.body as {
+      destination?: unknown;
+      places?: unknown;
+    } | null;
+
+    const destination =
+      typeof body?.destination === "string" ? body.destination.trim().slice(0, 120) : "";
+
+    if (!destination) {
+      return res.status(400).json({ error: "Destination is required." });
+    }
+
+    const rawPlaces = Array.isArray(body?.places) ? body.places.slice(0, 35) : [];
+    const places = rawPlaces
+      .filter(
+        (item): item is { key: string; placeName: string; searchQuery?: string } =>
+          Boolean(
+            item &&
+              typeof item === "object" &&
+              typeof (item as { key?: unknown }).key === "string" &&
+              typeof (item as { placeName?: unknown }).placeName === "string"
+          )
+      )
+      .map((item) => ({
+        key: item.key.slice(0, 120),
+        placeName: item.placeName.trim().slice(0, 120),
+        searchQuery:
+          typeof item.searchQuery === "string"
+            ? item.searchQuery.trim().slice(0, 140)
+            : undefined,
+      }));
+
+    try {
+      const [destinationImage, resolvedList] = await Promise.all([
+        resolveDestinationImage(destination),
+        resolveBatchWithConcurrency(places, 6, async (item) => ({
+          key: item.key,
+          image: await resolvePlaceImage(item.placeName, destination, item.searchQuery),
+        })),
+      ]);
+
+      const placeImages: Record<string, ResolvedPlaceImage | null> = {};
+      for (const entry of resolvedList) {
+        placeImages[entry.key] = entry.image;
+      }
+
+      return res.json({
+        destinationImage,
+        placeImages,
+      });
+    } catch (err) {
+      console.error("[TripSketch] Failed to resolve place images:", err);
+      return res.json({ destinationImage: null, placeImages: {} });
+    }
+  });
+
+  app.post("/api/export-pdf", async (req, res) => {
+    const body = req.body as { itinerary?: unknown } | null;
+    const raw = body?.itinerary as Partial<TripItinerary> | undefined;
+
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      typeof raw.destination !== "string" ||
+      !raw.destination.trim() ||
+      !Array.isArray(raw.days) ||
+      raw.days.length === 0 ||
+      raw.days.length > 7
+    ) {
+      return res.status(400).json({ error: "Invalid itinerary payload for PDF export." });
+    }
+
+    try {
+      const pdfBuffer = await generateBrochurePdfBuffer(raw as TripItinerary);
+      const slug = raw.destination
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+      const filename = `TripSketch-${slug || "itinerary"}-brochure.pdf`;
+
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+      res.setHeader("Content-Length", String(pdfBuffer.length));
+      return res.send(pdfBuffer);
+    } catch (err) {
+      console.error("[TripSketch] Failed to export brochure PDF:", err);
+      return res.status(500).json({
+        error: "Could not create the PDF brochure right now. Please try again.",
+      });
     }
   });
 

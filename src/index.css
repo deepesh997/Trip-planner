@@ -57,12 +57,14 @@
 
 @media print {
   @page {
-    margin: 14mm;
+    margin: 12mm;
   }
 
   body {
     background: #FFFFFF !important;
     color: #0F172A !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
   .no-print {
@@ -78,10 +80,15 @@
   }
 
   .print-card {
-    break-inside: avoid;
-    page-break-inside: avoid;
+    opacity: 1 !important;
+    transform: none !important;
     box-shadow: none !important;
     border-color: #CBD5E1 !important;
-    margin-bottom: 16pt !important;
+    margin-bottom: 14pt !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

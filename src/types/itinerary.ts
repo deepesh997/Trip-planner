@@ -36,6 +36,9 @@ export interface ActivityItem {
   estimatedCostAmount: number;
   estimatedCostDisplay: string;
   travelTip: string;
+  imageSearchQuery?: string;
+  imageUrl?: string | null;
+  imageAttribution?: string | null;
 }
 
 export interface ItineraryDay {
@@ -58,6 +61,8 @@ export interface TripItinerary {
   currencyCode: string;
   currencySymbol: string;
   costDisclaimer: string;
+  destinationImageUrl?: string | null;
+  destinationImageAttribution?: string | null;
   days: ItineraryDay[];
   tripTotalAmount: number;
   tripTotalDisplay: string;
